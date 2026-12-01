@@ -1,0 +1,140 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getUserData().role == 'admin';
+    }
+
+    // ==========================================
+    // USERS COLLECTION
+    // ==========================================
+    match /users/{userId} {
+      // Students can read their own profile; Admins can read all profiles for user management
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Registration: User creates their own document, but MUST have role == 'student'
+      // Strictly prevent self-assignment of 'admin' role upon registration
+      allow create: if isOwner(userId) 
+                    && request.resource.data.role == 'student'
+                    && request.resource.data.uid == userId;
+
+      // Update:
+      // 1. Regular users can update their profile, but CANNOT change their role or uid
+      // 2. Admins can update any user profile (e.g. promoting to admin or changing roles)
+      allow update: if (isOwner(userId)
+                        && request.resource.data.role == resource.data.role
+                        && request.resource.data.uid == resource.data.uid)
+                    || isAdmin();
+
+      // Deletion is restricted to administrators
+      allow delete: if isAdmin();
+    }
+
+    // ==========================================
+    // NOTES COLLECTION
+    // ==========================================
+    match /notes/{noteId} {
+      // Allow single-doc get to return exists()==false cleanly when missing, while keeping drafts admin-only
+      allow get: if resource == null || resource.data.published == true || isAdmin();
+      allow list: if resource.data.published == true || isAdmin();
+
+      // Only administrators can create, update, or delete study notes
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ==========================================
+    // CATEGORIES COLLECTION
+    // ==========================================
+    match /categories/{categoryId} {
+      // Anyone can browse active categories for catalog filtering
+      allow read: if true;
+
+      // Only administrators can add, update, or remove categories
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ==========================================
+    // COURSES COLLECTION
+    // ==========================================
+    match /courses/{courseId} {
+      allow get: if resource == null || resource.data.published == true || isAdmin();
+      allow list: if resource.data.published == true || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ==========================================
+    // ORDERS COLLECTION
+    // ==========================================
+    match /orders/{orderId} {
+      allow get: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.status == 'Pending Verification'
+                    && request.resource.data.verifiedBy == null
+                    && request.resource.data.verifiedAt == null
+                    && request.resource.data.items is list
+                    && request.resource.data.items.size() > 0
+                    && request.resource.data.noteIds is list
+                    && request.resource.data.courseIds is list
+                    && request.resource.data.totalAmount is number
+                    && request.resource.data.totalAmount >= 0
+                    && request.resource.data.utr is string
+                    && (request.resource.data.totalAmount == 0 || request.resource.data.utr.matches('^[0-9]{12}$'));
+      allow update, delete: if isAdmin();
+    }
+
+    // ==========================================
+    // USER PURCHASES / DRM LICENSES
+    // ==========================================
+    match /user_purchases/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      // Only administrators can unlock notes/courses after verifying UPI UTR
+      allow write: if isAdmin();
+    }
+
+    // ==========================================
+    // PLATFORM SETTINGS
+    // `settings/site` is public read (storefront design/CMS); `settings/payment` requires auth.
+    // ONLY administrators can create, update, or delete any settings.
+    // ==========================================
+    match /settings/{settingId} {
+      allow read: if settingId == 'site' || (isAuthenticated() && (settingId == 'payment' || isAdmin()));
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ==========================================
+    // REVIEWS COLLECTION (Future Module)
+    // ==========================================
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isOwner(resource.data.userId) || isAdmin();
+    }
+
+    // ==========================================
+    // COUPONS COLLECTION (Future Module)
+    // ==========================================
+    match /coupons/{couponId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAdmin();
+    }
+
+  }
+}
