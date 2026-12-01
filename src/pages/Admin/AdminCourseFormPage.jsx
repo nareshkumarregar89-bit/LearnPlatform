@@ -17,6 +17,7 @@ import LoadingState from '../../components/common/LoadingState';
 import {
   createCourse,
   getCourseById,
+  getCourseContent,
   updateCourse,
 } from '../../services/coursesService';
 import { getCategories } from '../../services/categoriesService';
@@ -79,8 +80,19 @@ export const AdminCourseFormPage = () => {
         }
 
         if (isEditing) {
-          const courseData = await getCourseById(id);
+          const [courseData, courseContent] = await Promise.all([
+            getCourseById(id),
+            getCourseContent(id),
+          ]);
           if (courseData) {
+            const resolvedCurriculum =
+              Array.isArray(courseContent?.curriculum) && courseContent.curriculum.length > 0
+                ? courseContent.curriculum
+                : Array.isArray(courseData.curriculum) && courseData.curriculum.length > 0
+                ? courseData.curriculum
+                : [createEmptyModule(0)];
+            const resolvedDriveUrl = courseContent?.driveUrl || courseData.driveUrl || '';
+
             setTitle(courseData.title || '');
             setSubtitle(courseData.subtitle || '');
             setCategorySlug(courseData.categorySlug || courseData.category || '');
@@ -100,14 +112,10 @@ export const AdminCourseFormPage = () => {
                 ? courseData.requirements.join('\n')
                 : ''
             );
-            setCurriculum(
-              Array.isArray(courseData.curriculum) && courseData.curriculum.length > 0
-                ? courseData.curriculum
-                : [createEmptyModule(0)]
-            );
-            setDriveUrl(courseData.driveUrl || '');
-            if (courseData.driveUrl) {
-              setDriveFileId(extractDriveFileId(courseData.driveUrl));
+            setCurriculum(resolvedCurriculum);
+            setDriveUrl(resolvedDriveUrl);
+            if (resolvedDriveUrl) {
+              setDriveFileId(extractDriveFileId(resolvedDriveUrl));
             }
             setPrice(String(courseData.price ?? ''));
             setOriginalPrice(String(courseData.originalPrice ?? ''));

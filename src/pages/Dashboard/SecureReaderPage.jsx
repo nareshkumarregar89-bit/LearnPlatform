@@ -13,8 +13,8 @@ import {
 import Button from '../../components/common/Button';
 import LoadingState from '../../components/common/LoadingState';
 import SecurePdfReader from '../../components/reader/SecurePdfReader';
-import { getNoteById } from '../../services/notesService';
-import { getCourseById } from '../../services/coursesService';
+import { getNoteById, getNoteContent } from '../../services/notesService';
+import { getCourseById, getCourseContent } from '../../services/coursesService';
 import { checkUserNoteAccess, checkUserCourseAccess } from '../../services/ordersService';
 import { useAuth } from '../../context/AuthContext';
 import { useCart } from '../../context/CartContext';
@@ -39,7 +39,6 @@ export const SecureReaderPage = ({ itemType = 'note' }) => {
       setLoading(true);
       try {
         const fetched = isCourse ? await getCourseById(id) : await getNoteById(id);
-        setItem(fetched);
 
         if (fetched) {
           const userId = currentUser?.uid || userProfile?.uid;
@@ -48,6 +47,26 @@ export const SecureReaderPage = ({ itemType = 'note' }) => {
             ? await checkUserCourseAccess(userId, fetched.id, userRole)
             : await checkUserNoteAccess(userId, fetched.id, userRole);
           setHasAccess(accessGranted);
+
+          if (accessGranted) {
+            const content = isCourse
+              ? await getCourseContent(fetched.id)
+              : await getNoteContent(fetched.id);
+            setItem(
+              content
+                ? {
+                    ...fetched,
+                    driveUrl: content.driveUrl || fetched.driveUrl || '',
+                    ...(content.previewUrl ? { previewUrl: content.previewUrl } : {}),
+                    ...(content.curriculum ? { curriculum: content.curriculum } : {}),
+                  }
+                : fetched
+            );
+          } else {
+            setItem(fetched);
+          }
+        } else {
+          setItem(null);
         }
       } catch (err) {
         console.error('Error verifying reader access:', err);

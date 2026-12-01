@@ -32,6 +32,8 @@ export const AuthProvider = ({ children }) => {
   const [userProfile, setUserProfile] = useState(null);
   const [loading, setLoading] = useState(true);
 
+  const isLocalDemoMode = () => import.meta.env.DEV && (!isFirebaseConfigured || !auth || !db);
+
   // Fetch or create user document in Firestore
   const fetchUserProfile = async (firebaseUser) => {
     if (!firebaseUser || !db) return null;
@@ -76,16 +78,16 @@ export const AuthProvider = ({ children }) => {
   // Auth State Listener with persistent session
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
-      // In development / demo mode when Firebase keys aren't added to .env yet
-      // We provide a fallback demo user state that can be toggled
-      const savedDemo = localStorage.getItem('demo_auth_user');
-      if (savedDemo) {
-        try {
-          const parsed = JSON.parse(savedDemo);
-          setCurrentUser(parsed);
-          setUserProfile(parsed);
-        } catch {
-          // ignore
+      if (isLocalDemoMode()) {
+        const savedDemo = localStorage.getItem('demo_auth_user');
+        if (savedDemo) {
+          try {
+            const parsed = JSON.parse(savedDemo);
+            setCurrentUser(parsed);
+            setUserProfile(parsed);
+          } catch {
+            // ignore
+          }
         }
       }
       setLoading(false);
@@ -124,7 +126,9 @@ export const AuthProvider = ({ children }) => {
    */
   const register = async (email, password, name) => {
     if (!isFirebaseConfigured || !auth || !db) {
-      // Local fallback simulation if Firebase not configured
+      if (!isLocalDemoMode()) {
+        throw new Error('Authentication service is not configured.');
+      }
       const demoUser = {
         uid: 'demo-' + Date.now(),
         email,
@@ -167,7 +171,9 @@ export const AuthProvider = ({ children }) => {
    */
   const login = async (email, password) => {
     if (!isFirebaseConfigured || !auth) {
-      // Local demo fallback
+      if (!isLocalDemoMode()) {
+        throw new Error('Authentication service is not configured.');
+      }
       const role = email.includes('admin') ? 'admin' : 'student';
       const demoUser = {
         uid: 'demo-' + (role === 'admin' ? 'admin' : 'student'),
@@ -194,6 +200,9 @@ export const AuthProvider = ({ children }) => {
    */
   const loginWithGoogle = async () => {
     if (!isFirebaseConfigured || !auth) {
+      if (!isLocalDemoMode()) {
+        throw new Error('Google Sign-In is unavailable because Firebase is not configured.');
+      }
       const demoGoogleUser = {
         uid: 'demo-google-student',
         email: 'student.gmail@gmail.com',
@@ -254,10 +263,11 @@ export const AuthProvider = ({ children }) => {
   };
 
   /**
-   * Demo Helper for testing (allows switching between Student and Admin in dev)
+   * Demo Helper for testing (strictly disabled outside local DEV unconfigured mode)
    */
   const setDemoRole = (role) => {
-    if (currentUser) {
+    if (!isLocalDemoMode()) return;
+    if (currentUser && (role === 'admin' || role === 'student')) {
       const updated = { ...currentUser, role };
       setCurrentUser(updated);
       setUserProfile(updated);

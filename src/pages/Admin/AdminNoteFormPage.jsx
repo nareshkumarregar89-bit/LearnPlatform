@@ -14,7 +14,7 @@ import Input from '../../components/common/Input';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import LoadingState from '../../components/common/LoadingState';
-import { createNote, getNoteById, updateNote } from '../../services/notesService';
+import { createNote, getNoteById, getNoteContent, updateNote } from '../../services/notesService';
 import { getCategories } from '../../services/categoriesService';
 import { 
   extractDriveFileId, 
@@ -66,8 +66,12 @@ export const AdminNoteFormPage = () => {
         }
 
         if (isEditing) {
-          const noteData = await getNoteById(id);
+          const [noteData, noteContent] = await Promise.all([
+            getNoteById(id),
+            getNoteContent(id),
+          ]);
           if (noteData) {
+            const resolvedDriveUrl = noteContent?.driveUrl || noteData.driveUrl || '';
             setTitle(noteData.title || '');
             setDescription(noteData.description || noteData.shortDescription || '');
             setCategoryId(noteData.categorySlug || noteData.categoryId || '');
@@ -77,14 +81,14 @@ export const AdminNoteFormPage = () => {
             setPrice(String(noteData.price || ''));
             setOriginalPrice(String(noteData.originalPrice || ''));
             setPages(String(noteData.pages || ''));
-            setDriveUrl(noteData.driveUrl || '');
+            setDriveUrl(resolvedDriveUrl);
             setThumbnailUrl(noteData.thumbnailUrl || '');
             setPublished(noteData.published !== undefined ? noteData.published : true);
             setFeatured(Boolean(noteData.featured));
 
             // Validate drive link
-            if (noteData.driveUrl) {
-              const fileId = extractDriveFileId(noteData.driveUrl);
+            if (resolvedDriveUrl) {
+              const fileId = extractDriveFileId(resolvedDriveUrl);
               setDriveFileId(fileId);
             }
           } else {

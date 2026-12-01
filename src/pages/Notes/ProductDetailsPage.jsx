@@ -21,7 +21,7 @@ import PriceDisplay from '../../components/common/PriceDisplay';
 import Button from '../../components/common/Button';
 import Modal from '../../components/common/Modal';
 import LoadingState from '../../components/common/LoadingState';
-import { getNoteById } from '../../services/notesService';
+import { getNoteById, getNoteContent } from '../../services/notesService';
 import { checkUserNoteAccess } from '../../services/ordersService';
 import { getDrivePreviewUrl } from '../../utils/googleDrive';
 import { useCart } from '../../context/CartContext';
@@ -48,13 +48,29 @@ export const ProductDetailsPage = () => {
       setLoading(true);
       try {
         const data = await getNoteById(id);
-        setNote(data);
 
         if (data) {
           const userId = currentUser?.uid || userProfile?.uid;
           const userRole = userProfile?.role || (isAdmin ? 'admin' : 'student');
           const access = await checkUserNoteAccess(userId, data.id, userRole);
           setIsOwned(access);
+
+          if (access || isAdmin) {
+            const protectedContent = await getNoteContent(data.id);
+            setNote(
+              protectedContent
+                ? {
+                    ...data,
+                    driveUrl: protectedContent.driveUrl || data.driveUrl || '',
+                    previewUrl: protectedContent.previewUrl || data.previewUrl || '',
+                  }
+                : data
+            );
+          } else {
+            setNote(data);
+          }
+        } else {
+          setNote(null);
         }
       } catch (err) {
         console.error('Error fetching note details:', err);

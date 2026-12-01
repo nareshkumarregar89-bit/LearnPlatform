@@ -1,21 +1,36 @@
-import { 
-  collection, 
-  doc, 
-  getDocs, 
-  getDoc, 
+import {
+  collection,
+  doc,
+  getDocs,
+  getDoc,
   setDoc,
-  addDoc, 
-  updateDoc, 
-  deleteDoc, 
-  query, 
-  where, 
-  serverTimestamp 
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  deleteField,
+  query,
+  where,
+  serverTimestamp,
 } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './firebase';
 import { demoCourses } from '../data/demoData';
 
 const COURSES_COLLECTION = 'courses';
+const COURSE_CONTENTS_COLLECTION = 'course_contents';
 const LOCAL_COURSES_KEY = 'learnplatform_demo_courses';
+
+const sanitizePublicCurriculum = (curriculum = []) => {
+  if (!Array.isArray(curriculum)) return [];
+  return curriculum.map((mod) => ({
+    ...mod,
+    lessons: Array.isArray(mod.lessons)
+      ? mod.lessons.map((lesson) => ({
+          ...lesson,
+          videoUrl: lesson?.isPreview ? lesson.videoUrl || '' : '',
+        }))
+      : [],
+  }));
+};
 
 const normalizeDemoCourse = (c) => ({
   ...c,
@@ -123,6 +138,37 @@ export const getCourseById = async (courseId) => {
 };
 
 /**
+ * Fetch purchase-gated course video links & companion PDF from `course_contents`.
+ * Protected by Firestore Rules so only enrolled students & admins can read them.
+ */
+export const getCourseContent = async (courseId) => {
+  if (!courseId) return null;
+
+  if (!isFirebaseConfigured || !db) {
+    if (!import.meta.env.DEV) return null;
+    const found = getLocalCourses().find((c) => c.id === courseId);
+    return found
+      ? { driveUrl: found.driveUrl || '', curriculum: found.curriculum || [] }
+      : null;
+  }
+
+  try {
+    const snap = await getDoc(doc(db, COURSE_CONTENTS_COLLECTION, courseId));
+    if (snap.exists()) {
+      const data = snap.data();
+      return {
+        driveUrl: data.driveUrl || '',
+        curriculum: Array.isArray(data.curriculum) ? data.curriculum : null,
+      };
+    }
+    return null;
+  } catch (err) {
+    console.warn('Could not fetch protected course content:', err?.code || err?.message);
+    return null;
+  }
+};
+
+/**
  * Helper to count total lessons across curriculum modules.
  */
 const countLessons = (curriculum = []) => {
@@ -130,12 +176,13 @@ const countLessons = (curriculum = []) => {
 };
 
 /**
- * Create a new course (with curriculum modules + companion study pages).
+ * Create a new course (storing paid video URLs & companion PDF separately in `course_contents`).
  */
 export const createCourse = async (courseData) => {
   const curriculum = Array.isArray(courseData.curriculum) ? courseData.curriculum : [];
+  const driveUrl = String(courseData.driveUrl || '').trim();
 
-  const payload = {
+  const basePayload = {
     title: courseData.title.trim(),
     slug: courseData.slug || courseData.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
     subtitle: courseData.subtitle || '',
@@ -149,7 +196,7 @@ export const createCourse = async (courseData) => {
     price: Number(courseData.price) || 0,
     originalPrice: Number(courseData.originalPrice) || Number(courseData.price) || 0,
     thumbnail: courseData.thumbnail || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=600&auto=format&fit=crop&q=80',
-    driveUrl: courseData.driveUrl || '',
+    hasPdf: Boolean(driveUrl),
     instructor: courseData.instructor || {
       name: 'Platform Educator',
       role: 'Senior Instructor',
@@ -157,7 +204,6 @@ export const createCourse = async (courseData) => {
     },
     whatYouWillLearn: Array.isArray(courseData.whatYouWillLearn) ? courseData.whatYouWillLearn : [],
     requirements: Array.isArray(courseData.requirements) ? courseData.requirements : [],
-    curriculum,
     published: Boolean(courseData.published),
     featured: Boolean(courseData.featured),
     rating: 5.0,
@@ -167,7 +213,9 @@ export const createCourse = async (courseData) => {
   if (!isFirebaseConfigured || !db) {
     const newCourse = {
       id: `course-${Date.now()}`,
-      ...payload,
+      ...basePayload,
+      driveUrl,
+      curriculum,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -176,16 +224,29 @@ export const createCourse = async (courseData) => {
     return newCourse;
   }
 
+  const publicPayload = {
+    ...basePayload,
+    curriculum: sanitizePublicCurriculum(curriculum),
+  };
+
   const docRef = await addDoc(collection(db, COURSES_COLLECTION), {
-    ...payload,
+    ...publicPayload,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
-  return { id: docRef.id, ...payload };
+
+  await setDoc(doc(db, COURSE_CONTENTS_COLLECTION, docRef.id), {
+    driveUrl,
+    curriculum,
+    updatedAt: serverTimestamp(),
+  });
+
+  return { id: docRef.id, ...basePayload, driveUrl, curriculum };
 };
 
 /**
  * Update an existing course (or add more modules/lessons/pages to it).
+ * Migrates paid video URLs & companion PDF out of public `courses` into `course_contents`.
  */
 export const updateCourse = async (courseId, courseData) => {
   const payload = { ...courseData };
@@ -195,6 +256,11 @@ export const updateCourse = async (courseId, courseData) => {
     payload.lessonsCount = countLessons(payload.curriculum) || payload.lessonsCount || 0;
   }
 
+  const hasDriveField = Object.prototype.hasOwnProperty.call(payload, 'driveUrl');
+  const hasCurriculumField = Array.isArray(payload.curriculum);
+  const driveUrl = hasDriveField ? String(payload.driveUrl || '').trim() : undefined;
+  const fullCurriculum = hasCurriculumField ? payload.curriculum : undefined;
+
   delete payload.id;
   delete payload.createdAt;
 
@@ -203,7 +269,12 @@ export const updateCourse = async (courseId, courseData) => {
     let updatedItem = null;
     const nextList = existing.map((c) => {
       if (c.id === courseId) {
-        updatedItem = { ...c, ...payload, updatedAt: new Date().toISOString() };
+        updatedItem = {
+          ...c,
+          ...payload,
+          ...(hasDriveField ? { hasPdf: Boolean(driveUrl) } : {}),
+          updatedAt: new Date().toISOString(),
+        };
         return updatedItem;
       }
       return c;
@@ -212,19 +283,44 @@ export const updateCourse = async (courseId, courseData) => {
     return updatedItem || { id: courseId, ...payload };
   }
 
+  delete payload.driveUrl;
+  if (hasDriveField) {
+    payload.hasPdf = Boolean(driveUrl);
+  }
+  if (hasCurriculumField) {
+    payload.curriculum = sanitizePublicCurriculum(fullCurriculum);
+  }
+
   const docRef = doc(db, COURSES_COLLECTION, courseId);
+  const contentRef = doc(db, COURSE_CONTENTS_COLLECTION, courseId);
   const docSnap = await getDoc(docRef);
+
   if (!docSnap.exists()) {
     const existing = getLocalCourses();
     const baseItem = existing.find((c) => c.id === courseId) || {};
     const mergedItem = { ...baseItem, ...payload };
+    const fallbackDrive = driveUrl ?? String(baseItem.driveUrl || '').trim();
+    const fallbackCurriculum = fullCurriculum ?? (Array.isArray(baseItem.curriculum) ? baseItem.curriculum : []);
     delete mergedItem.id;
     delete mergedItem.createdAt;
+    delete mergedItem.driveUrl;
+    mergedItem.hasPdf = Boolean(fallbackDrive);
+    mergedItem.curriculum = sanitizePublicCurriculum(fallbackCurriculum);
+
     await setDoc(docRef, {
       ...mergedItem,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    await setDoc(
+      contentRef,
+      {
+        driveUrl: fallbackDrive,
+        curriculum: fallbackCurriculum,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
     const nextList = existing.map((c) => (c.id === courseId ? { ...c, ...payload } : c));
     saveLocalCourses(nextList);
     return { id: courseId, ...mergedItem };
@@ -232,13 +328,27 @@ export const updateCourse = async (courseId, courseData) => {
 
   await updateDoc(docRef, {
     ...payload,
+    driveUrl: deleteField(),
     updatedAt: serverTimestamp(),
   });
+
+  if (hasDriveField || hasCurriculumField) {
+    await setDoc(
+      contentRef,
+      {
+        ...(hasDriveField ? { driveUrl } : {}),
+        ...(hasCurriculumField ? { curriculum: fullCurriculum } : {}),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
   return { id: courseId, ...payload };
 };
 
 /**
- * Delete a course.
+ * Delete a course and its protected content document.
  */
 export const deleteCourse = async (courseId) => {
   if (!isFirebaseConfigured || !db) {
@@ -248,6 +358,11 @@ export const deleteCourse = async (courseId) => {
   }
 
   await deleteDoc(doc(db, COURSES_COLLECTION, courseId));
+  try {
+    await deleteDoc(doc(db, COURSE_CONTENTS_COLLECTION, courseId));
+  } catch {
+    // ignore if protected content doc didn't exist
+  }
   const existing = getLocalCourses().filter((c) => c.id !== courseId);
   saveLocalCourses(existing);
   return true;

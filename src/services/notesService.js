@@ -1,20 +1,22 @@
-import { 
-  collection, 
-  doc, 
-  getDocs, 
-  getDoc, 
+import {
+  collection,
+  doc,
+  getDocs,
+  getDoc,
   setDoc,
-  addDoc, 
-  updateDoc, 
-  deleteDoc, 
-  query, 
-  where, 
-  serverTimestamp 
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  deleteField,
+  query,
+  where,
+  serverTimestamp,
 } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './firebase';
 import { demoNotes } from '../data/demoData';
 
 const NOTES_COLLECTION = 'notes';
+const NOTE_CONTENTS_COLLECTION = 'note_contents';
 const LOCAL_NOTES_KEY = 'learnplatform_demo_notes';
 
 const normalizeDemoNote = (n) => ({
@@ -125,10 +127,42 @@ export const getNoteById = async (noteId) => {
 };
 
 /**
- * Create a new note (in Firestore or local demo storage).
+ * Fetch purchase-gated note asset URLs (`driveUrl`, `previewUrl`) from `note_contents`.
+ * Protected by Firestore Rules so only purchasers & admins can read them.
+ */
+export const getNoteContent = async (noteId) => {
+  if (!noteId) return null;
+
+  if (!isFirebaseConfigured || !db) {
+    if (!import.meta.env.DEV) return null;
+    const found = getLocalNotes().find((n) => n.id === noteId);
+    return found ? { driveUrl: found.driveUrl || '', previewUrl: found.previewUrl || '' } : null;
+  }
+
+  try {
+    const snap = await getDoc(doc(db, NOTE_CONTENTS_COLLECTION, noteId));
+    if (snap.exists()) {
+      const data = snap.data();
+      return {
+        driveUrl: data.driveUrl || '',
+        previewUrl: data.previewUrl || '',
+      };
+    }
+    return null;
+  } catch (err) {
+    console.warn('Could not fetch protected note content:', err?.code || err?.message);
+    return null;
+  }
+};
+
+/**
+ * Create a new note (storing protected PDF URLs separately in `note_contents`).
  */
 export const createNote = async (noteData) => {
-  const payload = {
+  const driveUrl = String(noteData.driveUrl || '').trim();
+  const previewUrl = String(noteData.previewUrl || '').trim();
+
+  const publicPayload = {
     title: noteData.title.trim(),
     slug: noteData.slug || noteData.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
     description: noteData.description || '',
@@ -143,8 +177,7 @@ export const createNote = async (noteData) => {
     originalPrice: Number(noteData.originalPrice) || Number(noteData.price) || 0,
     pages: Number(noteData.pages) || 1,
     thumbnailUrl: noteData.thumbnailUrl || '',
-    previewUrl: noteData.previewUrl || '',
-    driveUrl: noteData.driveUrl || '',
+    hasDrivePdf: Boolean(driveUrl),
     coverColor: noteData.coverColor || 'from-indigo-600 to-blue-700',
     published: Boolean(noteData.published),
     featured: Boolean(noteData.featured),
@@ -156,7 +189,9 @@ export const createNote = async (noteData) => {
   if (!isFirebaseConfigured || !db) {
     const newNote = {
       id: `note-${Date.now()}`,
-      ...payload,
+      ...publicPayload,
+      previewUrl,
+      driveUrl,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -166,21 +201,34 @@ export const createNote = async (noteData) => {
   }
 
   const docRef = await addDoc(collection(db, NOTES_COLLECTION), {
-    ...payload,
+    ...publicPayload,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
-  return { id: docRef.id, ...payload };
+
+  await setDoc(doc(db, NOTE_CONTENTS_COLLECTION, docRef.id), {
+    driveUrl,
+    previewUrl,
+    updatedAt: serverTimestamp(),
+  });
+
+  return { id: docRef.id, ...publicPayload, driveUrl, previewUrl };
 };
 
 /**
  * Update an existing note (partial or full update).
+ * Automatically migrates protected PDF URLs out of public `notes` into `note_contents`.
  */
 export const updateNote = async (noteId, noteData) => {
   const payload = { ...noteData };
   if (payload.price !== undefined) payload.price = Number(payload.price) || 0;
   if (payload.originalPrice !== undefined) payload.originalPrice = Number(payload.originalPrice) || Number(payload.price) || 0;
   if (payload.pages !== undefined) payload.pages = Number(payload.pages) || 0;
+
+  const hasDriveField = Object.prototype.hasOwnProperty.call(payload, 'driveUrl');
+  const hasPreviewField = Object.prototype.hasOwnProperty.call(payload, 'previewUrl');
+  const driveUrl = hasDriveField ? String(payload.driveUrl || '').trim() : undefined;
+  const previewUrl = hasPreviewField ? String(payload.previewUrl || '').trim() : undefined;
 
   delete payload.id;
   delete payload.createdAt;
@@ -190,7 +238,12 @@ export const updateNote = async (noteId, noteData) => {
     let updatedItem = null;
     const nextList = existing.map((n) => {
       if (n.id === noteId) {
-        updatedItem = { ...n, ...payload, updatedAt: new Date().toISOString() };
+        updatedItem = {
+          ...n,
+          ...payload,
+          ...(hasDriveField ? { hasDrivePdf: Boolean(driveUrl) } : {}),
+          updatedAt: new Date().toISOString(),
+        };
         return updatedItem;
       }
       return n;
@@ -199,34 +252,72 @@ export const updateNote = async (noteId, noteData) => {
     return updatedItem || { id: noteId, ...payload };
   }
 
+  delete payload.driveUrl;
+  delete payload.previewUrl;
+  if (hasDriveField) {
+    payload.hasDrivePdf = Boolean(driveUrl);
+  }
+
   const docRef = doc(db, NOTES_COLLECTION, noteId);
+  const contentRef = doc(db, NOTE_CONTENTS_COLLECTION, noteId);
   const docSnap = await getDoc(docRef);
+
   if (!docSnap.exists()) {
-    // Seeded demo note edited while Firebase is active: persist full doc to Firestore so checkout verifies it
     const existing = getLocalNotes();
     const baseItem = existing.find((n) => n.id === noteId) || {};
     const mergedItem = { ...baseItem, ...payload };
+    const fallbackDrive = driveUrl ?? String(baseItem.driveUrl || '').trim();
+    const fallbackPreview = previewUrl ?? String(baseItem.previewUrl || '').trim();
     delete mergedItem.id;
     delete mergedItem.createdAt;
+    delete mergedItem.driveUrl;
+    delete mergedItem.previewUrl;
+    mergedItem.hasDrivePdf = Boolean(fallbackDrive);
+
     await setDoc(docRef, {
       ...mergedItem,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    await setDoc(
+      contentRef,
+      {
+        driveUrl: fallbackDrive,
+        previewUrl: fallbackPreview,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
     const nextList = existing.map((n) => (n.id === noteId ? { ...n, ...payload } : n));
     saveLocalNotes(nextList);
-    return { id: noteId, ...mergedItem };
+    return { id: noteId, ...mergedItem, driveUrl: fallbackDrive, previewUrl: fallbackPreview };
   }
 
   await updateDoc(docRef, {
     ...payload,
+    // Scrub legacy raw URLs from public catalog doc if present
+    driveUrl: deleteField(),
+    previewUrl: deleteField(),
     updatedAt: serverTimestamp(),
   });
+
+  if (hasDriveField || hasPreviewField) {
+    await setDoc(
+      contentRef,
+      {
+        ...(hasDriveField ? { driveUrl } : {}),
+        ...(hasPreviewField ? { previewUrl } : {}),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
   return { id: noteId, ...payload };
 };
 
 /**
- * Delete a note.
+ * Delete a note and its protected content document.
  */
 export const deleteNote = async (noteId) => {
   if (!isFirebaseConfigured || !db) {
@@ -237,6 +328,11 @@ export const deleteNote = async (noteId) => {
 
   const docRef = doc(db, NOTES_COLLECTION, noteId);
   await deleteDoc(docRef);
+  try {
+    await deleteDoc(doc(db, NOTE_CONTENTS_COLLECTION, noteId));
+  } catch {
+    // ignore if protected content doc didn't exist
+  }
   const existing = getLocalNotes().filter((n) => n.id !== noteId);
   saveLocalNotes(existing);
   return true;

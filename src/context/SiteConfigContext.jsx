@@ -35,8 +35,29 @@ export const SiteConfigProvider = ({ children }) => {
   useEffect(() => {
     if (siteConfig?.brand?.name) {
       document.title = `${siteConfig.brand.name} - ${siteConfig.brand.tagline || 'Notes & Courses'}`;
+      const appleTitleMeta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+      if (appleTitleMeta) {
+        appleTitleMeta.setAttribute('content', siteConfig.brand.name);
+      }
     }
   }, [siteConfig?.brand?.name, siteConfig?.brand?.tagline]);
+
+  useEffect(() => {
+    const THEME_HEX = {
+      indigo: '#4f46e5',
+      blue: '#2563eb',
+      emerald: '#059669',
+      violet: '#7c3aed',
+      rose: '#e11d48',
+      amber: '#d97706',
+      slate: '#0f172a',
+    };
+    const hex = THEME_HEX[siteConfig?.theme?.primaryColor] || '#4f46e5';
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', hex);
+    }
+  }, [siteConfig?.theme?.primaryColor]);
 
   const applySiteConfigLocally = useCallback((nextConfig) => {
     setSiteConfig(mergeSiteConfig(nextConfig));

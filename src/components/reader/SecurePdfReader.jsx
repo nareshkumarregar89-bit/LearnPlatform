@@ -13,7 +13,7 @@ import {
   FileWarning,
 } from 'lucide-react';
 import Button from '../common/Button';
-import { extractDriveFileId } from '../../utils/googleDrive';
+import { extractDriveFileId, sanitizeHttpsUrl } from '../../utils/googleDrive';
 
 /**
  * Secure In-App Google Drive PDF Reader
@@ -90,11 +90,11 @@ export const SecurePdfReader = ({ note, isAdmin = false, editPath = '' }) => {
     }
   };
 
-  // Google Drive minimal embed URL
+  // Google Drive minimal embed URL (or verified https:// fallback)
   const fileId = extractDriveFileId(note?.driveUrl);
   const embedUrl = fileId
     ? `https://drive.google.com/file/d/${fileId}/preview?rm=minimal`
-    : note?.previewUrl || (note?.driveUrl?.includes('http') ? note.driveUrl : null);
+    : sanitizeHttpsUrl(note?.previewUrl) || sanitizeHttpsUrl(note?.driveUrl);
 
   return (
     <div

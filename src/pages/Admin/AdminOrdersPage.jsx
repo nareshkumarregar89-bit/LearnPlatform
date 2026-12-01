@@ -105,7 +105,7 @@ export const AdminOrdersPage = () => {
       const saved = await saveUpiSettings({
         upiId,
         payeeName,
-        updatedBy: currentUser?.email || userProfile?.email || 'admin',
+        updatedBy: currentUser?.uid || 'admin',
       });
       setUpiId(saved.upiId);
       setPayeeName(saved.payeeName);

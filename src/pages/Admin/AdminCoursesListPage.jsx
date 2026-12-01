@@ -147,7 +147,7 @@ export const AdminCoursesListPage = () => {
                   </tr>
                 ) : (
                   filteredCourses.map((course) => {
-                    const hasPdf = Boolean(course.driveUrl);
+                    const hasPdf = Boolean(course.hasPdf || course.driveUrl);
                     const modulesCount = course.curriculum?.length || 0;
                     return (
                       <tr key={course.id} className="hover:bg-slate-50/50 transition-colors">

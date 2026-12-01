@@ -26,42 +26,37 @@ import { useCart } from '../../context/CartContext';
 import { useWishlist } from '../../context/WishlistContext';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { getCourseById } from '../../services/coursesService';
+import { getCourseById, getCourseContent } from '../../services/coursesService';
 import { checkUserCourseAccess } from '../../services/ordersService';
-import { getDrivePreviewUrl } from '../../utils/googleDrive';
+import { getDrivePreviewUrl, sanitizeHttpsUrl } from '../../utils/googleDrive';
 
 /**
- * Convert YouTube, Vimeo, Google Drive, or direct video URLs into an embeddable player descriptor.
+ * Convert YouTube, Vimeo, Google Drive, or verified HTTPS video URLs into an embeddable player descriptor.
  */
 const resolveLessonVideo = (url) => {
-  if (!url || typeof url !== 'string') return null;
-  const trimmed = url.trim();
-  if (!trimmed) return null;
+  const safeUrl = sanitizeHttpsUrl(url);
+  if (!safeUrl) return null;
 
-  const ytMatch = trimmed.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([a-zA-Z0-9_-]{6,})/);
+  const ytMatch = safeUrl.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([a-zA-Z0-9_-]{6,})/);
   if (ytMatch?.[1]) {
     return { kind: 'iframe', src: `https://www.youtube.com/embed/${ytMatch[1]}?rel=0` };
   }
 
-  const vimeoMatch = trimmed.match(/vimeo\.com\/(?:video\/)?(\d+)/);
+  const vimeoMatch = safeUrl.match(/vimeo\.com\/(?:video\/)?(\d+)/);
   if (vimeoMatch?.[1]) {
     return { kind: 'iframe', src: `https://player.vimeo.com/video/${vimeoMatch[1]}` };
   }
 
-  if (trimmed.includes('drive.google.com')) {
-    const driveUrl = getDrivePreviewUrl(trimmed);
+  if (safeUrl.includes('drive.google.com')) {
+    const driveUrl = getDrivePreviewUrl(safeUrl);
     if (driveUrl) return { kind: 'iframe', src: driveUrl };
   }
 
-  if (/\.(mp4|webm|ogg)(\?.*)?$/i.test(trimmed)) {
-    return { kind: 'video', src: trimmed };
+  if (/\.(mp4|webm|ogg)(\?.*)?$/i.test(safeUrl)) {
+    return { kind: 'video', src: safeUrl };
   }
 
-  if (/^https?:\/\//i.test(trimmed)) {
-    return { kind: 'iframe', src: trimmed };
-  }
-
-  return null;
+  return { kind: 'iframe', src: safeUrl };
 };
 
 export const CourseDetailsPage = () => {
@@ -82,12 +77,28 @@ export const CourseDetailsPage = () => {
       setLoading(true);
       try {
         const data = await getCourseById(id);
-        setCourse(data);
         if (data) {
           const userId = currentUser?.uid || userProfile?.uid;
           const userRole = userProfile?.role || (isAdmin ? 'admin' : 'student');
           const access = await checkUserCourseAccess(userId, data.id, userRole);
           setIsEnrolled(access);
+
+          if (access || isAdmin) {
+            const protectedContent = await getCourseContent(data.id);
+            setCourse(
+              protectedContent
+                ? {
+                    ...data,
+                    driveUrl: protectedContent.driveUrl || data.driveUrl || '',
+                    curriculum: protectedContent.curriculum || data.curriculum || [],
+                  }
+                : data
+            );
+          } else {
+            setCourse(data);
+          }
+        } else {
+          setCourse(null);
         }
       } catch (err) {
         console.error('Error loading course details:', err);
@@ -135,7 +146,7 @@ export const CourseDetailsPage = () => {
 
   const inCart = isItemInCart(course.id);
   const isFavorited = isInWishlist(course.id);
-  const hasCompanionPdf = Boolean(course.driveUrl);
+  const hasCompanionPdf = Boolean(course.hasPdf || course.driveUrl);
   const curriculum = Array.isArray(course.curriculum) ? course.curriculum : [];
   const whatYouWillLearn = Array.isArray(course.whatYouWillLearn) ? course.whatYouWillLearn : [];
   const requirements = Array.isArray(course.requirements) ? course.requirements : [];

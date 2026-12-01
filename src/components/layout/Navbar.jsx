@@ -13,7 +13,8 @@ import {
   FileText, 
   Video, 
   ChevronDown, 
-  ShieldCheck 
+  ShieldCheck,
+  Download
 } from 'lucide-react';
 import { APP_CONFIG } from '../../config/constants';
 import { useCart } from '../../context/CartContext';
@@ -21,6 +22,7 @@ import { useWishlist } from '../../context/WishlistContext';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { useSiteConfig } from '../../context/SiteConfigContext';
+import usePwaInstall from '../../hooks/usePwaInstall';
 import { getCategories } from '../../services/categoriesService';
 
 export const Navbar = () => {
@@ -30,6 +32,7 @@ export const Navbar = () => {
   const { currentUser, userProfile, isAdmin, logout, isConfigured, setDemoRole } = useAuth();
   const { showToast } = useToast();
   const { siteConfig, themePreset } = useSiteConfig();
+  const { canInstall, promptInstall } = usePwaInstall();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [categoriesDropdownOpen, setCategoriesDropdownOpen] = useState(false);
@@ -219,6 +222,19 @@ export const Navbar = () => {
 
           {/* Right: Actions, Cart, Wishlist, Profile */}
           <div className="flex items-center gap-2">
+            {/* Install PWA App Button (shown when browser supports one-tap install) */}
+            {canInstall && (
+              <button
+                type="button"
+                onClick={promptInstall}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200/80 text-xs font-bold transition-colors cursor-pointer"
+                title="Install App on your device"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Install App</span>
+              </button>
+            )}
+
             {/* Wishlist Button */}
             <Link
               to="/dashboard/wishlist"
@@ -335,8 +351,8 @@ export const Navbar = () => {
                         </Link>
                       )}
 
-                      {/* In dev mode: allow toggling demo role */}
-                      {!isConfigured && (
+                      {/* In dev demo mode only: allow toggling demo role */}
+                      {import.meta.env.DEV && !isConfigured && (
                         <div className="p-2 border-t border-slate-100 text-[10px] text-slate-500">
                           <span className="block mb-1">Dev Role: <strong>{isAdmin ? 'Admin' : 'Student'}</strong></span>
                           <button
@@ -477,6 +493,20 @@ export const Navbar = () => {
                 <span>Admin Portal</span>
                 <ShieldCheck className="w-4 h-4 text-amber-500" />
               </NavLink>
+            )}
+
+            {canInstall && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  promptInstall();
+                }}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 cursor-pointer"
+              >
+                <span>Install App</span>
+                <Download className="w-4 h-4" />
+              </button>
             )}
           </div>
 

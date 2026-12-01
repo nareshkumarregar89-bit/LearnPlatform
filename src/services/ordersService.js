@@ -19,6 +19,7 @@ import { isValidUtr, normalizeUtr } from './paymentService';
 
 const ORDERS_COLLECTION = 'orders';
 const PURCHASES_COLLECTION = 'user_purchases';
+const USED_UTRS_COLLECTION = 'used_utrs';
 const NOTES_COLLECTION = 'notes';
 const COURSES_COLLECTION = 'courses';
 
@@ -408,7 +409,7 @@ export const getUserEnrolledCourses = async (userId) => {
         completedLessons: 0,
         progressPercentage: 0,
         nextLessonTitle: c.curriculum?.[0]?.lessons?.[0]?.title || 'Start Module 1',
-        hasPdf: Boolean(c.driveUrl),
+        hasPdf: Boolean(c.hasPdf || c.driveUrl),
       });
     }
   }
@@ -506,7 +507,7 @@ export const getAllOrders = async () => {
 
 /**
  * Admin: Verify a UPI order and unlock purchased notes & courses atomically.
- * Blocks approving a UTR that was already approved on a different order.
+ * Uses an atomic `used_utrs/{utr}` lock and validates ordered IDs & catalog totals against tampering.
  */
 export const approveUpiOrder = async ({ orderId, adminUid = '', adminEmail = '' }) => {
   const useFirestore = requireFirestoreOrDevDemo();
@@ -533,6 +534,24 @@ export const approveUpiOrder = async ({ orderId, adminUid = '', adminEmail = '' 
       }
     }
 
+    // Verify live catalog prices match ordered items (prevents client-side order total tampering)
+    const preItems = Array.isArray(preOrder.items) ? preOrder.items : [];
+    let liveCatalogTotal = 0;
+    for (const item of preItems) {
+      const col = item?.type === 'course' ? COURSES_COLLECTION : NOTES_COLLECTION;
+      const itemSnap = await getDoc(doc(db, col, item.id));
+      if (!itemSnap.exists()) {
+        throw new Error(`Ordered item "${item.title || item.id}" no longer exists in catalog.`);
+      }
+      liveCatalogTotal += Number(itemSnap.data().price || 0);
+    }
+    const expectedLiveTotal = Math.max(0, liveCatalogTotal - Number(preOrder.discount || 0));
+    if (Number(preOrder.totalAmount || 0) + 1 < expectedLiveTotal) {
+      throw new Error(
+        `Order amount mismatch (order: ₹${preOrder.totalAmount || 0}, catalog total: ₹${expectedLiveTotal}). Reject this order if payment was underpaid or tampered.`
+      );
+    }
+
     await runTransaction(db, async (transaction) => {
       const orderRef = doc(db, ORDERS_COLLECTION, orderId);
       const orderSnap = await transaction.get(orderRef);
@@ -549,19 +568,42 @@ export const approveUpiOrder = async ({ orderId, adminUid = '', adminEmail = '' 
         throw new Error('Order is missing a student userId.');
       }
 
-      const noteIds = Array.isArray(order.noteIds)
-        ? order.noteIds
-        : (order.items || []).filter((i) => (i.type || 'note') === 'note').map((i) => i.id);
-      const courseIds = Array.isArray(order.courseIds)
-        ? order.courseIds
-        : (order.items || []).filter((i) => i.type === 'course').map((i) => i.id);
+      const items = Array.isArray(order.items) ? order.items : [];
+      const itemNoteIds = items.filter((i) => (i.type || 'note') === 'note').map((i) => i.id);
+      const itemCourseIds = items.filter((i) => i.type === 'course').map((i) => i.id);
 
+      if (
+        Array.isArray(order.noteIds) &&
+        (order.noteIds.length !== itemNoteIds.length ||
+          order.noteIds.some((nid) => !itemNoteIds.includes(nid)))
+      ) {
+        throw new Error('Order integrity error: noteIds do not match ordered items.');
+      }
+      if (
+        Array.isArray(order.courseIds) &&
+        (order.courseIds.length !== itemCourseIds.length ||
+          order.courseIds.some((cid) => !itemCourseIds.includes(cid)))
+      ) {
+        throw new Error('Order integrity error: courseIds do not match ordered items.');
+      }
+
+      const hasPaidUtr = Boolean(order.utr && order.utr !== 'FREE_COUPON');
       const userPurchasesRef = doc(db, PURCHASES_COLLECTION, order.userId);
-      const purchasesSnap = await transaction.get(userPurchasesRef);
-      const existing = purchasesSnap.exists() ? purchasesSnap.data() : {};
+      const utrLockRef = hasPaidUtr ? doc(db, USED_UTRS_COLLECTION, order.utr) : null;
 
-      const mergedNotes = Array.from(new Set([...(existing.noteIds || []), ...noteIds]));
-      const mergedCourses = Array.from(new Set([...(existing.courseIds || []), ...courseIds]));
+      // Perform all transaction reads before any writes
+      const [purchasesSnap, utrLockSnap] = await Promise.all([
+        transaction.get(userPurchasesRef),
+        utrLockRef ? transaction.get(utrLockRef) : Promise.resolve(null),
+      ]);
+
+      if (utrLockSnap?.exists() && utrLockSnap.data().orderId !== orderId) {
+        throw new Error(`UTR ${order.utr} has already been approved on another order.`);
+      }
+
+      const existing = purchasesSnap.exists() ? purchasesSnap.data() : {};
+      const mergedNotes = Array.from(new Set([...(existing.noteIds || []), ...itemNoteIds]));
+      const mergedCourses = Array.from(new Set([...(existing.courseIds || []), ...itemCourseIds]));
 
       transaction.update(orderRef, {
         status: ORDER_STATUS.COMPLETED,
@@ -569,6 +611,16 @@ export const approveUpiOrder = async ({ orderId, adminUid = '', adminEmail = '' 
         verifiedBy: verifier,
         verifiedAt: serverTimestamp(),
       });
+
+      if (utrLockRef) {
+        transaction.set(utrLockRef, {
+          utr: order.utr,
+          orderId,
+          userId: order.userId,
+          amount: Number(order.totalAmount || 0),
+          approvedAt: serverTimestamp(),
+        });
+      }
 
       transaction.set(
         userPurchasesRef,
@@ -725,9 +777,14 @@ export const revokeUpiOrder = async ({ orderId, reason = '', adminUid = '', admi
     await runTransaction(db, async (transaction) => {
       const orderRef = doc(db, ORDERS_COLLECTION, orderId);
       const purchasesRef = doc(db, PURCHASES_COLLECTION, targetUserId);
-      const [orderSnap, purchasesSnap] = await Promise.all([
+      const preUtr = orderSnapPre.data().utr;
+      const utrLockRef =
+        preUtr && preUtr !== 'FREE_COUPON' ? doc(db, USED_UTRS_COLLECTION, preUtr) : null;
+
+      const [orderSnap, purchasesSnap, utrLockSnap] = await Promise.all([
         transaction.get(orderRef),
         transaction.get(purchasesRef),
+        utrLockRef ? transaction.get(utrLockRef) : Promise.resolve(null),
       ]);
 
       if (!orderSnap.exists()) {
@@ -740,6 +797,10 @@ export const revokeUpiOrder = async ({ orderId, reason = '', adminUid = '', admi
         verifiedBy: verifier,
         verifiedAt: serverTimestamp(),
       });
+
+      if (utrLockSnap?.exists() && utrLockSnap.data().orderId === orderId) {
+        transaction.delete(utrLockRef);
+      }
 
       if (purchasesSnap.exists()) {
         transaction.set(

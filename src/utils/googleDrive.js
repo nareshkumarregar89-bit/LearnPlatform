@@ -84,3 +84,19 @@ export const getDriveThumbnailUrl = (urlOrId, size = 'w400') => {
   if (!fileId) return '';
   return `https://drive.google.com/thumbnail?id=${fileId}&sz=${size}`;
 };
+
+/**
+ * Validate that a custom external URL uses strict https:// (blocks javascript:, data:, http://).
+ */
+export const sanitizeHttpsUrl = (url) => {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+};
